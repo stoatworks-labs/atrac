@@ -18,7 +18,7 @@ than captured from Resolume: half a bit per pixel on 16-pixel blocks, adaptive s
 moderate masking model. The texture at the bottom has lost its grain to the budget, the dark
 block's edges ring, and the flat bars carry a faint block ripple.*
 
-> **Before you rely on this:** released at **v0.1.0**, and still early days. The coder is measured
+> **Before you rely on this:** this is **v0.1.1**, and it's still early days. The coder is measured
 > rather than asserted, by a harness that drives the plugin's own class and reads each claim back
 > out of the picture it made, or out of the allocation texture the plugin's own shader wrote: at
 > unlimited bits the lapped transform returns the input within a rounding bound derived from the
@@ -29,13 +29,16 @@ block's edges ring, and the flat bars carry a faint block ripple.*
 > louder one is zeroed with Masking on and coded with it off; and a knock breaks playback exactly
 > when it outlasts the buffer, resuming on the closed form. Twelve faults put in on purpose are
 > shown to make those checks fail, and one character changed in the shipped shader is caught. All
-> 13 controls with a value to sweep (every one but Audio) are shown to change the picture. It's
-> **never been loaded into Resolume on macOS**. The one host it's run in there is the fleet's own
-> test host, `oxbow`, for 120 frames.
+> 13 controls with a value to sweep (every one but Audio) are shown to change the picture. On
+> macOS, v0.1.1 has only had its presets checked in Resolume: in Arena 7.29 all six are listed and
+> each recalls exactly through Arena's REST API, and each was drawn there as a still on a test
+> picture, never watched moving. Otherwise the one host it's run in there is the fleet's own test
+> host, `oxbow`, for 120 frames.
 > On Windows, a build of v0.1.0 loads, registers and renders in Resolume Arena 7.27.1, with every
 > control matching what the plugin declares. That was on software rendering, so it says nothing
 > about a GPU. Buffer, Read Speed and Knock Length couldn't be shown moving there, because they
 > only act during a knock and the gate never presses the button; the harness measures all three.
+> v0.1.1 on Windows: WINDOWS_PENDING.
 > Try it on a spare layer before you put it in a show.
 >
 > ATRAC and MiniDisc are trademarks of Sony Group Corporation. This project is modelled on the
@@ -211,7 +214,16 @@ At the defaults, a 3 s knock holds the picture from 2 s to 3.25 s. The harness m
 times out of the picture to within one frame.
 
 While the picture is held nothing is decoded, so the hold is free. A change of resolution during a
-hold scales the held picture; it doesn't clear it.
+hold scales the held picture; it doesn't clear it. **Show Blocks** and **Show Bits** hold with it
+(from v0.1.1), still showing how the held frame was coded, even if you change Block Size in the
+middle of the hold. Before, they followed the live clip.
+
+**The clock.** For its first few frames the plugin runs on its own steady clock while it works out
+whether the host counts time in seconds or milliseconds, then it switches to the host's. From
+v0.1.1 it locks on within the first few frames, and the frame it switches on moves the disc on by
+just that frame's time. Before, Resolume drawing each frame several times, late in the frame, could stop it locking
+at all, the preview and the output could run milliseconds apart, and the moment it did lock could
+jump.
 
 ---
 
@@ -230,7 +242,48 @@ Size so each cell has fewer coefficients to share the budget among.
 
 **Mix** — the coded picture against the untouched clip, 0 to 1; **1 by default**. Zero is the clip
 as it arrived. The disc keeps running underneath whatever Mix says, so a hold at Mix 0.5 blends
-a frozen decode with the moving clip. The output always carries the clip's own alpha.
+a frozen decode with the moving clip.
+
+**Keyed and transparent clips.** The output carries the clip's own alpha, and through a hold the
+held frame's (at Mix below 1, the two blended). Where the clip is transparent nothing is lit:
+from v0.1.1 the coder's ringing, a starved cell's grey and the two views' colours stay inside the
+clip's own alpha. Before, they reached into the transparent parts, where Resolume adds colour to
+the layer below, as a grey haze or coloured ringing. On an opaque clip the picture is the same as
+before, to the byte.
+
+---
+
+## Presets in Resolume's preset menu
+
+From v0.1.1 Resolume's own preset menu, the dropdown at the top of the effect's panel, has six for
+SW Atrac. Atrac has no Preset control of its own, so all six live only in that menu:
+
+- **Starved**: Bit Rate at 0.1 bits per pixel on 16-pixel Adaptive blocks. Coarse structure only,
+  and starved cells go grey (step 1 of Start here).
+- **Pre-echo**: 1 bit per pixel, Block Size 32, Block Mode Long. Thin bright lines carry a smear a
+  whole block wide either side. Block Size 32 costs about 2.3 times the default's render time
+  (see Performance).
+- **Fine Swirl**: Block Size 8, at about 0.3 bits per pixel, Adaptive. The artefacts are
+  fine-grained and the swirl is busy.
+- **Grey Disc**: the default coder with **Chroma Bits** at 0, so the picture goes grey.
+- **Gentle**: 2 bits per pixel on 16-pixel Adaptive blocks. Close to the clip; the ripple fades.
+- **Skipping Disc**: the default coder, **Buffer** 0.5 s and **Knock Length** 1.0 s, so a knock
+  is longer than the buffer and holds the picture, from half a second into the knock until just
+  after it ends. Press **Knock**, or route audio to **Audio** and raise **Sensitivity**.
+
+`presets/arena.json` in the repository has the exact names and slider positions; the groups above
+say what each value does. A preset sets every other control to its default, apart from the ones
+below, so it gives the same picture whatever you'd done before: Starved after Skipping Disc puts
+Buffer back to 2 s.
+
+There's nothing to install. The first time Arena or Avenue loads Atrac, it writes them into
+`Documents/Resolume Arena/Presets/Video Effects/SW Atrac/` (Avenue's own folders in Avenue) before
+Resolume reads that folder, so they're there on the first launch. Loaded anywhere but Resolume, it
+writes nothing. No preset touches **Sensitivity**, **Audio**, **Show Blocks**, **Show Bits**,
+**Mix** or Resolume's own Opacity: those are your routing, your views and how you're mixing it. No
+preset presses **Knock**. Atrac only replaces a preset it wrote and you haven't changed: edit one
+and yours stays, delete one and it stays gone. Delete the `SW Atrac` folder to get them all back.
+Set the environment variable `STOATWORKS_ARENA_PRESETS=off` to stop it writing anything.
 
 ---
 
@@ -240,7 +293,9 @@ Once a frame, on the GPU except where it says:
 
 1. **Clock, audio, disc** (CPU). The spectrum is read from the Audio buffer, the onset detector
    primed or stepped, the buffer stepped by the frame's elapsed time. If the disc is broken, the
-   frame stops here and the display shows the held picture.
+   frame stops here and the display shows the held picture. So does a second draw of a moment
+   already coded with the same settings: Resolume draws each frame more than once, for its
+   preview, its output and its thumbnails, and from v0.1.1 only the first draw runs the coder.
 2. **Convert.** The picture to BT.601 Y − ½, Cb, Cr; alpha kept.
 3. **Cells.** One texel per cell: long or short, by the transient detector in Adaptive.
 4. **Transform.** The lapped transform along x, then along y. The window is a sine ramp centred
@@ -254,7 +309,8 @@ Once a frame, on the GPU except where it says:
 6. **Quantise.** Each coefficient to a signed integer of its band's word length, symmetric,
    scaled by its scale factor, and back. Word length 0 zeroes it.
 7. **Inverse transform**, along y then x, overlap-added, back to RGB, into the held picture.
-8. **Display.** Mix, Show Bits, Show Blocks.
+   Where the clip is see-through, the colour is kept within its alpha.
+8. **Display.** Mix, Show Bits, Show Blocks, laid out on the cells the held picture was coded in.
 
 Nothing in the coder outlives a frame except the held picture; the disc and the detector are a
 handful of numbers on the CPU.
@@ -264,17 +320,24 @@ handful of numbers on the CPU.
 ## Performance
 
 Measured by the offline harness on an M4 Max, best of three runs of 60 frames after a warm-up,
-`glFinish` both sides, on a GPU shared with other work:
+`glFinish` both sides, on a GPU shared with other work. The default column is v0.1.1's run; the
+N = 8 and N = 32 columns are v0.1.0's (3.2, 4.9 and 16.1 ms at the default then):
 
 | | N = 16 (default) | % of a 60 fps frame | N = 8 | N = 32 |
 | --- | --- | --- | --- | --- |
-| 1280×720 | 3.2 ms | 19% | 1.4 ms | 7.2 ms |
-| 1920×1080 | 4.9 ms | 30% | 3.0 ms | 15.1 ms |
-| 3840×2160 | 16.1 ms | 97% | 10.0 ms | 30.4 ms |
+| 1280×720 | 3.56 ms | 21% | 1.4 ms | 7.2 ms |
+| 1920×1080 | 5.27 ms | 32% | 3.0 ms | 15.1 ms |
+| 3840×2160 | 17.03 ms | 102% | 10.0 ms | 30.4 ms |
+
+**That's once a frame, from v0.1.1.** Resolume draws each frame more than once, for its preview,
+its output and its thumbnails, and until v0.1.1 every draw ran the coder again, so in Resolume the
+cost above was multiplied by the number of draws. The harness, drawing each frame three times as
+Resolume does, measured 3.02 times the cost of one draw. Now a repeat draw shows the picture
+already coded, and three draws cost 1.00 times one.
 
 **It isn't cheap, and 4K is the edge.** Each pixel costs 2N taps in each of four lapped passes,
 each tap two texel fetches, so the cost is linear in Block Size and in area. At 4K on the default
-blocks that's a whole 60 fps frame on this GPU, and at Block Size 32 it's two. The buffers are
+blocks that's more than a whole 60 fps frame on this GPU, and at Block Size 32 it's two. The buffers are
 five RGBA float planes the size of the picture or its padded plane: about **165 MB of GPU memory
 at 1080p and 660 MB at 4K**. I haven't optimised anything yet: the basis could be a packed uniform
 array rather than a texture, the allocation pass could write both halves at once, and the
@@ -305,9 +368,10 @@ heat map. Raise Bit Rate, or lower Block Size.
 
 **Show Blocks is a mesh over everything.** Block Size is 8. The grid is one line every 8 pixels.
 
-**The picture froze and doesn't come back.** A knock is still running (a long Knock Length, or
-an onset every frame extending it), or Buffer is 0, so the disc can never get a quarter of a
-buffer in hand. Turn Sensitivity to 0 and Buffer up.
+**The picture froze and doesn't come back.** A knock is still running: a long Knock Length, or
+an onset every frame extending it. With Buffer at 0 every knock holds the picture for its whole
+length, and it plays again as the knock ends, so onsets close together keep it frozen. Turn
+Sensitivity to 0 and Buffer up.
 
 **The picture froze the moment the clip started.** Sensitivity high with loud audio: the
 detector is primed on the first frame, but a real onset on the second frame is a real knock.
@@ -319,6 +383,15 @@ it: that's the buffer working. Lengthen Knock Length past Buffer, or shorten Buf
 **Audio does nothing.** Nothing is routed to the Audio input, or Sensitivity is 0.
 
 **It's slow at 4K.** See Performance. Block Size 8, or a smaller layer.
+
+**It costs far more in Resolume than Performance says.** From v0.1.1 it shouldn't. Resolume draws
+each frame more than once, for its preview, its output and its thumbnails, and each of those used
+to run the whole coder. A repeat draw now shows the picture already coded. If you still see it,
+it's a bug worth reporting, with the host and version.
+
+**A grey haze or coloured ringing over the transparent parts of a keyed clip.** From v0.1.1 it
+shouldn't happen: the coded picture stays inside the clip's alpha. If you still see it, report it
+with the host and version.
 
 **SW Atrac isn't in the effects browser.** Check the folder under Installing, and that Resolume
 was restarted.
@@ -333,14 +406,22 @@ Windows  %LOCALAPPDATA%\atrac\logs\atrac.YYYY-MM-DD.log
 
 It records the build that was loaded, the GL vendor, renderer and version at load, which shader
 failed if one did, a buffer that couldn't be allocated, when the first non-zero spectrum arrived
-on the Audio input, and at frame 60 the host's clock and the unit the plugin decided it's in.
+on the Audio input, and at frame 60 the host's clock and the unit the plugin decided it's in. In
+Resolume it also notes what it did with the presets, when there was anything to do. From v0.1.1 the folder and the file are
+made with the first line logged, not every time Resolume creates the effect, and on macOS an
+apostrophe in your home folder's name no longer stops the log being written.
 
 ---
 
 ## Known limits
 
-- **Never loaded into Resolume on macOS**, and nothing has driven the controls in a host there.
-  How the fourteen controls read in the inspector there is untested.
+- **On macOS, Resolume has only checked the presets.** In Arena 7.29 all six are listed and
+  recall exactly through Arena's REST API, and each was drawn there as a still; none was watched
+  moving, and nothing else has driven the controls in a host there. The v0.1.1 fixes (repeat
+  draws, the clock, keyed clips, the views through a hold, the graphics state) are proven by the
+  harness, not in Resolume. How the fourteen controls read in the inspector there is untested.
+- **On Windows only v0.1.0 has run**, in Arena 7.27.1 on software rendering. v0.1.1 on Windows:
+  WINDOWS_PENDING.
 - **What Resolume puts in its 64 FFT bins is unmeasured**: magnitudes or powers, and how they're
   laid out. The detector sums over every bin, so the layout doesn't matter to it; the square
   root of each is an assumption inherited from the rest of the fleet.
@@ -357,7 +438,8 @@ on the Audio input, and at frame 60 the host's clock and the unit the plugin dec
   of GPU memory. See Performance.
 - **Checked at up to 1280×720 and 333×187**, and only timed at 4K.
 - **On a Mac, only ever run on an Apple M4 Max**, although the macOS build contains an Intel slice.
-- **No presets** and no OpenFX version.
+- **The presets are only in Resolume's own menu**, six of them; Atrac has no Preset control.
+  No OpenFX version.
 - **There's a browser demo** at [atrac-demo.stoatworks-labs.com](https://atrac-demo.stoatworks-labs.com).
   It's a port to a web page rather than the plugin: the shaders run in WebGL2 and the CPU half (the
   tables, the disc and the clock) is rewritten in JavaScript. It has no audio. The page lists what

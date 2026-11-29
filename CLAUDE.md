@@ -35,8 +35,9 @@ BFU rule or the laws (`Codec.*`), the allocation shader, or the disc (`Disc.*`).
 
 ## Verify
 - Everything: `tools/verify.sh` (fresh universal build + glslc + the offline checks +
-  every rendered check at 320x180 AND 1280x720 + the --pipe contract + the sweep + the
-  bundle, ~4 min)
+  `--construct` in a process of its own + every rendered check at 320x180 AND 1280x720
+  + the --pipe contract + the repeated draws + the demo's shaders + the sweep + the
+  bundle and `oxbow` + the Arena presets, ~4 min)
 - Unlimited bits reconstruct the input within a derived l2 bound, through long, short
   and mixed blocks: `./build/actest --tdac`
 - Every cell spends at most its budget and wastes less than one increment, from the
@@ -47,17 +48,61 @@ BFU rule or the laws (`Codec.*`), the allocation shader, or the disc (`Disc.*`).
 - A masked band is zeroed, coded with Masking off: `./build/actest --masking`
 - A knock breaks playback iff L > B, resuming on the closed form, read out of the
   picture: `./build/actest --skip`
-- A resize mid-mute keeps the held picture and the disc's state: `./build/actest --resize`
-- The checks can fail: `./build/actest --negative`; one perturbation verbosely:
-  `./build/actest --tdac --perturb 1` (bits in `Codec.h`)
+- A resize mid-mute keeps the held picture (its mean and where its bar is) and the
+  disc's state: `./build/actest --resize`
+- The host's habits (v0.1.1), GL: `--alpha` (a premultiplied keyed clip: nothing lit
+  at alpha 0, colour within 0..alpha, alpha unchanged, a hold holds all four
+  channels), `--views` (Show Bits and Show Blocks hold through a hold and a Block Size
+  change), `--repeats` (three draws an instant = one, float for float, coded as often,
+  under 1.6x the cost at 1280x720), `--glstate` (a dirtied host: every item back on
+  every draw, InitGL and DeInitGL too, and the clean run's picture). verify.sh runs all
+  four at both rasters
+- `--construct` (needs GL; main always runs it FIRST in the process, in an
+  `ATRAC_LOG_DIR` it makes with a quote in its name): 50 constructors, the first under
+  1 ms, no log folder; after InitGL the log is there
+- `--clock` (no GL): the unit decided within 8 instants under Resolume's repeat draws,
+  late in the frame or right behind, at 50 Hz and for hosts in seconds; every draw of
+  an instant at one time; the switch steps by the host's delta; a stopped clock counts
+  again after `kMaxRepeats`
+- `--repeat N` (any mode, N >= 1) draws every frame N times at one SetTime, as
+  Resolume does. verify.sh's `repeat` step pipes 120 frames (a knock on an empty
+  buffer, `--feed`, three cues) once and `--repeat 3` and `cmp`s them
+- The checks can fail: `./build/actest --negative` (nine rendered; `--offline` adds
+  three: twelve, unchanged in v0.1.1, none for the six checks above); one
+  perturbation verbosely: `./build/actest --tdac --perturb 1` (bits in `Codec.h`)
 - Any check with one control moved: `./build/actest --snr --set "Masking=0"`
 - No GL (what CI runs): `./build/actest --offline` = `--tables --names --skipmodel
-  --prime` and their negative controls
+  --prime --clock` and their negative controls. `--prime` fails if a control it sets
+  is not there (it set "Knock Sensitivity" until v0.1.1 and ran at 0.5)
 - Every rendered check takes `--size WxH`; CI runs them at 320x180 with `--allow-no-gl`
 - Shaders through glslc: `tools/check-shaders.sh build/actest`
 - No dead controls: `python3 tools/sweep.py` (`--size WxH`, `--jobs N`)
 - Render cost: `./build/actest --bench` (best of three; the GPU is shared, so run it twice)
 - What a host sees: `~/Projects/resolume/oxbow/build/oxbow probe build-universal/Atrac.bundle`
+- The Arena presets are current: verify.sh's "Arena presets" step runs the kit's
+  `arena_presets.py build . --check` (kit path overridable with `ARENA_PRESETS_KIT`;
+  skipped loudly without the backend checkout)
+
+## Arena presets
+- Six, all Arena-only (no Preset control): Starved, Pre-echo, Fine Swirl, Grey Disc,
+  Gentle, Skipping Disc, in `presets/arena/Video Effects/SW Atrac/`. Ledger key `AC01`
+  (`arena_presets_embed(atrac_core … AC01)`).
+- **`presets/arena.json` is hand-written; there is no table script.** Edit it, then
+  `python3 ~/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py build <worktree>`
+  for `presets/arena/**.xml`, compiled in by `cmake/ArenaPresets.cmake`. Commit both:
+  the build only embeds the XML.
+- Values are 0..1 slider positions (Bit Rate 0.05 x 80^v, Buffer 10 v s, Knock Length
+  0.05 x 100^v s); choices by option NAME from `presets/arena-schema.json`. Every
+  control a preset doesn't name is written at its default.
+- `keep`: Sensitivity, Audio, Show Blocks, Show Bits, Mix, Opacity. Knock and the
+  About block are never carried: no preset presses Knock.
+- `presets/arena-schema.json` is `arena_presets.py harvest <worktree>` against a
+  running Arena; redo it when a control changes. `check` and `shots` need Arena
+  restarted on the new build (it reads the preset folder once, at startup).
+- `source/ArenaPresets.{h,cpp}` and `cmake/ArenaPresets.cmake` are vendored by the
+  kit's `sync.sh`; edit the master. The constructor calls `installBundled`, which
+  writes only inside Arena/Avenue, once per process, and never deletes: keep shipped
+  names stable.
 
 ## Notes
 - **The GPU does everything per coefficient, the CPU everything per frame.**
@@ -76,7 +121,27 @@ BFU rule or the laws (`Codec.*`), the allocation shader, or the disc (`Disc.*`).
   the harness.
 - **A muted disc decodes nothing.** The mute costs no passes; the display samples the
   held picture with normalised coordinates, so a resize during a mute shows it scaled
-  and never clears it.
+  and never clears it. From v0.1.1 a frame that decodes nothing ensures no buffer and
+  runs no convert or cells pass, and the display lays the views on `heldFrame`'s
+  cells, so they hold with the picture.
+- **Repeat draws:** Resolume draws every instant 2+ times at one SetTime. A draw whose
+  host time moved less than `kRepeatSeconds` (0.0005) is `Clock::Repeated()` and moves
+  nothing in the clock (not the vote, not the wall time). More than `kMaxRepeats` (8)
+  in a row is a stopped clock. A repeat of an instant already coded with the same
+  coding (`alreadyCoded`: `heldNow == now`, same perturb, `sameCoding`) shows `held`
+  and codes nothing. New per-frame work goes under `decoding`, or repeats run it.
+- **The frame the unit is decided rebases** the last reading onto the host's clock,
+  so it steps by the host's delta, never across the wall and host clocks.
+- **`HostGLState` (`GLState.h`)** wraps InitGL, ProcessOpenGL and DeInitGL: the host's
+  state saved on entry and restored on every way out, and blend, depth, scissor, cull
+  off, unit 0 active, no unpack buffer while the passes draw. A host's bound unpack
+  buffer made every allocation fail. `--glstate` dirties all of it first.
+- **`diag::init` is never called from the constructor** (InitGL calls it; mkdir(2),
+  never a shell). The constructor's one disk access is `installBundled`, only inside
+  Resolume, logging through `presetLog`.
+- **Premultiplied out:** where alpha < 1, `finish` clamps the decoded colour to
+  0..alpha; the display mixes all four channels and premultiplies the views' colours.
+  Opaque output is unchanged.
 - **The harness never re-types the tables it checks.** The BFU rule, the laws, the
   transform and the disc's closed form are stated in `actest` from AGENTS.md;
   `--tables` holds `Codec.cpp` to them, and every other check uses the statements.
@@ -100,9 +165,16 @@ BFU rule or the laws (`Codec.*`), the allocation shader, or the disc (`Disc.*`).
 - FFGL id is `AC01`, display name `SW Atrac`.
 
 ## Not done yet
-- **Never loaded into Resolume.** Everything numeric is measured offline on macOS,
-  plus an `oxbow` load. Never seen on footage, only on synthetic cards.
-- No OpenFX port, no factory presets.
+- v0.1.1 on macOS: Resolume has only checked the presets (Arena 7.29, all six listed
+  and recalled exactly through REST, `arena_presets.py check`; drawn as stills, not
+  checked moving). The v0.1.1 fixes are proven by the harness, not in Arena.
+  Everything numeric is measured offline on macOS, plus an `oxbow` load. Footage only
+  through `--pipe` (Resolume's demo clips, for the video).
+- v0.1.0 ran in Arena 7.27.1 on win-lab's software renderer. v0.1.1 on Windows:
+  WINDOWS_PENDING.
+- No OpenFX port, no Preset control (the presets are Arena's menu only).
+- Open: the repeat guard assumes the same time and settings mean the same input
+  (AGENTS.md, Open questions).
 - `StoatworksAbout.h` and `ATTRIBUTIONS.md` are GENERATED by stoatworks-backend's
   syncs (the project is registered); do not edit them here.
 - The render cost at 4K is high (see AGENTS.md); nothing has been optimised.
@@ -122,6 +194,8 @@ BFU rule or the laws (`Codec.*`), the allocation shader, or the disc (`Disc.*`).
 ## Diagnostics
 
 `source/Diag.{h,cpp}` — log file only, no crash handler (this runs inside Resolume).
+The folder and file are made on the first line logged (InitGL's, or in Resolume the
+preset installer's report), never by a shell.
 
     ~/Library/Logs/atrac/atrac.YYYY-MM-DD.log        (macOS)
     %LOCALAPPDATA%\atrac\logs\atrac.YYYY-MM-DD.log   (Windows)
