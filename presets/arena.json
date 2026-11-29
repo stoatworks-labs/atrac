@@ -1,0 +1,67 @@
+{
+  "SW Atrac": {
+    "kind": "effect",
+    "uid": "AC01",
+    "keep": [
+      "Sensitivity",
+      "Audio",
+      "Show Blocks",
+      "Show Bits",
+      "Mix",
+      "Opacity"
+    ],
+    "presets": [
+      {
+        "name": "Starved",
+        "params": {
+          "Bit Rate": 0.158,
+          "Block Size": "16",
+          "Block Mode": "Adaptive"
+        }
+      },
+      {
+        "name": "Pre-echo",
+        "params": {
+          "Bit Rate": 0.684,
+          "Block Size": "32",
+          "Block Mode": "Long"
+        }
+      },
+      {
+        "name": "Fine Swirl",
+        "params": {
+          "Bit Rate": 0.4,
+          "Block Size": "8",
+          "Block Mode": "Adaptive"
+        }
+      },
+      {
+        "name": "Grey Disc",
+        "params": {
+          "Bit Rate": 0.525,
+          "Block Size": "16",
+          "Block Mode": "Adaptive",
+          "Chroma Bits": 0.0
+        }
+      },
+      {
+        "name": "Gentle",
+        "params": {
+          "Bit Rate": 0.84,
+          "Block Size": "16",
+          "Block Mode": "Adaptive"
+        }
+      },
+      {
+        "name": "Skipping Disc",
+        "params": {
+          "Bit Rate": 0.525,
+          "Block Size": "16",
+          "Block Mode": "Adaptive",
+          "Buffer": 0.05,
+          "Knock Length": 0.65
+        }
+      }
+    ]
+  }
+}

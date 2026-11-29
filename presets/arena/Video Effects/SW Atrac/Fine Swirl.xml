@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Preset name="Fine Swirl" uniqueId="AC01" className="SW Atrac">
+  <versionInfo name="Resolume Arena" majorVersion="7" minorVersion="29" microVersion="0" revision="33052"/>
+  <RenderPass name="SW Atrac" type="DryWetEffect" uniqueTypeId="AC01" uniqueId="7447265051930" baseType="DryWetEffect">
+    <Params name="Params">
+    </Params>
+    <RenderPass name="SW Atrac" type="FFGLEffect" uniqueTypeId="AC01" uniqueId="5360437990599" baseType="Effect" dwType="Effect">
+      <Params name="Params">
+        <ParamRange name="Bit Rate" T="DOUBLE" default="0.5249999761581421" value="0.4">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamChoice name="Block Size" T="FLOAT" default="1" value="0" storeChoices="0"/>
+        <ParamChoice name="Block Mode" T="FLOAT" default="2" value="2" storeChoices="0"/>
+        <ParamRange name="Masking" T="DOUBLE" default="0.6000000238418579" value="0.6000000238418579">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Chroma Bits" T="DOUBLE" default="0.25" value="0.25">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Buffer" T="DOUBLE" default="0.20000000298023224" value="0.20000000298023224">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Read Speed" T="DOUBLE" default="0.3333333432674408" value="0.3333333432674408">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Knock Length" T="DOUBLE" default="0.5" value="0.5">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+      </Params>
+      <FFGLPlugin name="FFGLPlugin" uniqueId="AC01"/>
+    </RenderPass>
+  </RenderPass>
+</Preset>

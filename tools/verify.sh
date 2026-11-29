@@ -21,6 +21,11 @@
 #                               host reads SW Atrac / AC01 / effect
 #                   --skipmodel the disc's arithmetic against the closed form
 #                   --prime     no knock on the first frame of a loud clip
+#                   --clock     the host's unit decided under repeat draws,
+#                               every draw of an instant at one time, the
+#                               switch from the wall clock a host step
+#   construct     a constructor takes microseconds and makes no folder (in a
+#                 process of its own: it times the first construction).
 #   physics       every rendering check, at TWO rasters: 320x180, which is
 #                 what CI renders at, and 1280x720. Each is measured out of
 #                 the picture or the plugin's own allocation texture:
@@ -36,10 +41,21 @@
 #                   --skip      a knock breaks playback iff L > B, resuming on
 #                               the closed form
 #                   --resize    a resize mid-mute keeps the held picture
-#                   --negative  every one of those FAILS on a perturbed model
+#                   --alpha     nothing lit where a keyed clip is transparent,
+#                               premultiplied colour, a hold holds its alpha
+#                   --views     Show Blocks and Show Bits hold with a hold
+#                   --repeats   an instant drawn three times is the picture
+#                               drawn once, coded once, at under 1.6x the cost
+#                   --glstate   the host's GL state comes back as it was, and
+#                               none of it reaches the passes
+#                   --negative  the coder checks FAIL on a perturbed model
 #   pipe          the fleet's --pipe contract: whole frames only, a cue naming
 #                 no control refused, and exit 1 -- not a silent 0, not a
 #                 SIGPIPE 141 -- on a failed render or a closed stdout.
+#   repeat        a moving clip with a knock, the synthetic spectrum and
+#                 control cues through --pipe, every frame drawn once and
+#                 drawn three times at one host time (as Resolume does): the
+#                 two reels identical byte for byte.
 #   demo          the browser demo's copy of every shader snippet is still the
 #                 plugin's, character for character (demo/tools/check_shaders.py).
 #   sweep         does every control change the picture.
@@ -100,7 +116,7 @@ else
 fi
 
 step "offline (no GL)"
-for check in tables names skipmodel prime negative-offline; do
+for check in tables names skipmodel prime clock negative-offline; do
 	if out=$("$ACTEST" --$check 2>&1); then
 		# The negative controls' verdict, not the OFFLINE banner after it.
 		summary=$( printf '%s\n' "$out" | grep -E '^negative:' | tail -1 )
@@ -112,9 +128,17 @@ for check in tables names skipmodel prime negative-offline; do
 	fi
 done
 
+step "construct (a process of its own)"
+if out=$("$ACTEST" --construct 2>&1); then
+	pass "actest --construct: $( printf '%s\n' "$out" | grep -E '^construct:' | tail -1 )"
+else
+	fail "actest --construct"
+	printf '%s\n' "$out" | sed 's/^/      /'
+fi
+
 for size in 320x180 1280x720; do
 	step "physics at $size"
-	for check in tdac budget preecho snr masking skip resize negative; do
+	for check in tdac budget preecho snr masking skip resize alpha views repeats glstate negative; do
 		if out=$("$ACTEST" --$check --size $size 2>&1); then
 			pass "actest --$check: $( printf '%s\n' "$out" | grep -v '^$' | grep -v 'checks,' | tail -1 )"
 		else
@@ -174,6 +198,54 @@ else
 	fail "a closed stdout gave exit $status, not 1"
 fi
 rm -f "$raw" "$many" "$cues"
+
+#---------------------------------------------------------------------------
+# Repeat draws, end to end: the same reel drawn once and three times a frame.
+#---------------------------------------------------------------------------
+step "repeat"
+clip=$( mktemp ); cues=$( mktemp ); once=$( mktemp ); thrice=$( mktemp )
+# 120 frames of 128x72: a diagonal texture that drifts, and a bar that moves.
+# On an empty buffer the knock at 30 and the spectrum's kicks hold the
+# picture for ten frames each (30, 60, 90) and it resumes after each.
+python3 - "$clip" <<'PY'
+import sys
+W, H, F = 128, 72, 120
+with open(sys.argv[1], "wb") as out:
+    for f in range(F):
+        frame = bytearray(W * H * 4)
+        bar = (f * 3) % W
+        for y in range(H):
+            for x in range(W):
+                i = (y * W + x) * 4
+                v = 255 if abs(x - bar) < 3 else (x * 7 + y * 13 + f * 5) & 255
+                frame[i:i + 4] = bytes((v, (v * 3 + y) & 255, (255 - v + x) & 255, 255))
+        out.write(frame)
+PY
+cat > "$cues" <<'CUES'
+0 Buffer 0
+0 Knock Length 0.3
+0 Knock 0
+29 Knock 0
+30 Knock 1
+31 Knock 0
+0 Bit Rate 0.525
+69 Bit Rate 0.525
+70 Bit Rate 0.3
+0 Show Bits 0
+89 Show Bits 0
+90 Show Bits 1
+CUES
+"$ACTEST" --pipe --size 128x72 --feed --script "$cues" --repeat 1 < "$clip" > "$once" 2>/dev/null
+s1=$?
+"$ACTEST" --pipe --size 128x72 --feed --script "$cues" --repeat 3 < "$clip" > "$thrice" 2>/dev/null
+s3=$?
+bytes=$( wc -c < "$once" | tr -d ' ' )
+if [ "$s1" -eq 0 ] && [ "$s3" -eq 0 ] && [ "$bytes" = "$(( 128 * 72 * 4 * 120 ))" ] && cmp -s "$once" "$thrice"; then
+	pass "120 frames with a knock, the spectrum and three cues: drawn three times a frame, the same reel to the byte"
+else
+	fail "drawn once and three times a frame differ (exit $s1 / $s3, $bytes bytes; cmp: $( cmp "$once" "$thrice" 2>&1 | head -1 ))"
+fi
+rm -f "$clip" "$cues" "$once" "$thrice"
 
 step "demo: the browser copy of the shaders"
 # demo/plugin.js cannot include a C++ file, so it carries its own copy of every
@@ -262,6 +334,22 @@ if [ "$(uname)" = "Darwin" ] && [ -d "$BUNDLE" ]; then
 	else
 		printf '   skipped: oxbow not built at %s\n' "$OXBOW"
 	fi
+fi
+
+# ---------------------------------------------------------------------------
+# Arena presets: the XML compiled into the plugin (presets/arena/**.xml) must be
+# what presets/arena.json says, built by the fleet kit in
+# stoatworks-backend/resolume-presets. The kit lives outside this repo, so a
+# machine without the backend checkout skips the check.
+# ---------------------------------------------------------------------------
+step "Arena presets"
+KIT="${ARENA_PRESETS_KIT:-$HOME/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py}"
+if [[ ! -f "$KIT" ]]; then
+	printf '   skipped: no kit at %s -- presets/arena/**.xml is UNCHECKED\n' "$KIT"
+elif python3 "$KIT" build . --check >/dev/null 2>&1; then
+	pass "presets/arena/**.xml agrees with presets/arena.json"
+else
+	fail "presets/arena/**.xml is stale: run $KIT build ."
 fi
 
 printf '\n'

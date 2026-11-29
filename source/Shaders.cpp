@@ -366,7 +366,17 @@ void finish( vec3 acc, ivec2 fc )
 	float cb = acc.g;
 	float cr = acc.b;
 	vec3 rgb = vec3( y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb );
-	fragColor = vec4( rgb, texelFetch( InputTexture, fc, 0 ).a );
+	float a  = texelFetch( InputTexture, fc, 0 ).a;
+	//An effect's picture is premultiplied, in and out, and what was coded is
+	//the premultiplied colour: the clip over black. Its ringing and a
+	//starved cell's grey reach into the transparent part of a keyed clip
+	//too, and the host composites rgb over alpha 0 as light ADDED to the
+	//layer below. So where the clip lets anything through, the colour is
+	//kept a premultiplied one, 0 to alpha. An opaque pixel is the decoder's
+	//output untouched.
+	if( a < 1.0 )
+		rgb = clamp( rgb, 0.0, a );
+	fragColor = vec4( rgb, a );
 }
 )";
 
@@ -634,7 +644,9 @@ const char* const kDisplayHead = R"(#version 410 core
 uniform sampler2D InputTexture;
 uniform sampler2D Held;
 uniform sampler2D Cells;
-uniform int N;
+uniform int N;     //the held picture's coding: N, and Bx and By in the alloc snippet
+uniform int HeldW; //the size it was coded at
+uniform int HeldH;
 uniform int VpX;
 uniform int VpY;
 uniform int VpW;
@@ -666,35 +678,46 @@ void main()
 	vec2 uv  = ( vec2( px ) + 0.5 ) / vec2( VpW, VpH );
 	vec4 src = texelFetch( InputTexture, px, 0 );
 	vec4 dec = texture( Held, uv );
-	vec3 rgb = mix( src.rgb, dec.rgb, MixAmount );
+	//Both premultiplied, so all four channels mix: through a hold the alpha
+	//is the held frame's, not the live clip's moving under it.
+	vec4 shown = mix( src, dec, MixAmount );
+	vec3 rgb   = shown.rgb;
+	float a    = shown.a;
 
-	int bx  = px.x / N;
-	int by  = px.y / N;
-	int i   = px.x - bx * N;
-	int j   = px.y - by * N;
-	bool sh = texelFetch( Cells, ivec2( bx, by ), 0 ).r > 0.5;
+	//The views describe the held picture's coding, so they are laid out on
+	//its cells: through a hold, a resize or a Block Size change they show
+	//what that picture was coded with, not the live clip's cells over a
+	//frozen allocation.
+	ivec2 hp = ( HeldW == VpW && HeldH == VpH ) ? px : ivec2( uv * vec2( HeldW, HeldH ) );
+	int bx   = hp.x / N;
+	int by   = hp.y / N;
+	int i    = hp.x - bx * N;
+	int j    = hp.y - by * N;
+	bool sh  = texelFetch( Cells, ivec2( bx, by ), 0 ).r > 0.5;
 
+	//A view's colours are drawn ON the clip, premultiplied by its alpha:
+	//nothing lands in its transparent part.
 	if( ShowBits == 1 )
 	{
 		int M  = sh ? N / 4 : N;
 		int kx = i - ( i / M ) * M;
 		int ky = j - ( j / M ) * M;
 		int b  = sh ? DiagBfuShort[ kx + ky ] : DiagBfuLong[ kx + ky ];
-		rgb    = heat( allocOf( bx, by, 0, b ).x );
+		rgb    = heat( allocOf( bx, by, 0, b ).x ) * a;
 	}
 	if( ShowBlocks == 1 )
 	{
 		if( sh )
 		{
-			rgb = mix( rgb, vec3( 1.0, 0.55, 0.1 ), 0.3 );
+			rgb = mix( rgb, vec3( 1.0, 0.55, 0.1 ) * a, 0.3 );
 			int Q = N / 4;
 			if( i - ( i / Q ) * Q == 0 || j - ( j / Q ) * Q == 0 )
-				rgb = mix( rgb, vec3( 1.0, 0.8, 0.4 ), 0.5 );
+				rgb = mix( rgb, vec3( 1.0, 0.8, 0.4 ) * a, 0.5 );
 		}
 		if( i == 0 || j == 0 )
-			rgb = vec3( 0.2, 0.9, 1.0 );
+			rgb = vec3( 0.2, 0.9, 1.0 ) * a;
 	}
-	fragColor = vec4( rgb, src.a );
+	fragColor = vec4( rgb, a );
 }
 )";
 

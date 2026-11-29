@@ -30,6 +30,23 @@
 		                                form, no GL
 		actest --tables                 the plugin's tables against the stated rules
 		actest --names                  nothing a host will truncate; SW Atrac / AC01
+		actest --clock                  the host's unit is decided under repeat
+		                                draws, every draw of an instant reads
+		                                the same time, and the switch from the
+		                                wall clock steps by the host's delta
+		actest --alpha                  a keyed clip: nothing lands in its
+		                                transparent part, the colour stays
+		                                premultiplied, a hold holds the alpha
+		actest --views                  Show Blocks and Show Bits hold with the
+		                                picture, through a Block Size change
+		actest --repeats                an instant drawn three times is the
+		                                same picture as drawn once, coded once
+		actest --glstate                the host's GL state comes back as it
+		                                was, and none of it reaches the passes
+		actest --construct              a constructor takes microseconds and
+		                                touches no file
+		actest --repeat N               (any mode) draw every frame N times at
+		                                the same host time, as Resolume does
 		actest --negative               every check above can FAIL
 		actest --offline                the checks that need no GL
 		actest --bench                  the render cost
@@ -44,13 +61,16 @@
 */
 
 #include "Atrac.h"
+#include "Clock.h"
 #include "Codec.h"
 #include "Controls.h"
+#include "Diag.h"
 #include "Disc.h"
 #include "Shaders.h"
 
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
+#include <sys/stat.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -77,6 +97,10 @@ namespace codec = atrac::codec;
 
 int g_checks   = 0;
 int g_failures = 0;
+
+/// `--repeat N`: every frame is drawn N times at the same host time, the way
+/// Resolume draws an instant for its preview, its output and its thumbnails.
+int g_repeats = 1;
 
 //---------------------------------------------------------------------------
 // A PNG writer. zlib ships with the OS.
@@ -561,6 +585,12 @@ struct Session
 	int height       = 0;
 	double fps       = 60.0;
 	bool floatOutput = true;
+	/// Draws per frame at the same host time (`--repeat N`); the output read
+	/// back is the last draw's.
+	int repeats = g_repeats;
+	/// Called around every ProcessOpenGL, for `--glstate`.
+	std::function< void() > beforeProcess;
+	std::function< void() > afterProcess;
 
 	GLuint sourceTexture = 0;
 	GLuint outputTexture = 0;
@@ -631,14 +661,23 @@ struct Session
 	bool renderAt( int64_t frame )
 	{
 		plugin.SetClockScaleForTest( 1.0 );
-		plugin.SetTime( timeOf( frame ) );
-		glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
-		glViewport( 0, 0, width, height );
-		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
-		glClear( GL_COLOR_BUFFER_BIT );
-		const bool ok = plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
-		if( !ok )
-			std::fprintf( stderr, "ProcessOpenGL failed on frame %lld\n", static_cast< long long >( frame ) );
+		bool ok = true;
+		for( int draw = 0; draw < std::max( 1, repeats ); ++draw )
+		{
+			plugin.SetTime( timeOf( frame ) );
+			glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
+			glViewport( 0, 0, width, height );
+			glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+			glClear( GL_COLOR_BUFFER_BIT );
+			if( beforeProcess )
+				beforeProcess();
+			const bool drew = plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
+			if( afterProcess )
+				afterProcess();
+			if( !drew )
+				std::fprintf( stderr, "ProcessOpenGL failed on frame %lld\n", static_cast< long long >( frame ) );
+			ok = ok && drew;
+		}
 		return ok;
 	}
 
@@ -1160,6 +1199,11 @@ void usage()
 		"  --masking           a weak band beside a strong one is zeroed with Masking on, coded with it off\n"
 		"  --skip              a knock breaks playback iff L > B, resuming on the closed form\n"
 		"  --resize            a resize during a mute keeps the held picture and the disc's state\n"
+		"  --alpha             a keyed clip: nothing in its transparent part, premultiplied colour, a hold holds alpha\n"
+		"  --views             Show Blocks and Show Bits hold with the picture, through a Block Size change\n"
+		"  --repeats           an instant drawn three times is the picture drawn once, and is coded once\n"
+		"  --glstate           the host's GL state comes back as it was, and none of it reaches the passes\n"
+		"  --construct         a constructor takes microseconds and makes no folder (runs first, in its own log folder)\n"
 		"  --negative          every check above can fail\n"
 		"  --perturb BITS      run the checks verbosely against a perturbed model (bits in Codec.h)\n"
 		"\n"
@@ -1168,9 +1212,12 @@ void usage()
 		"  --skipmodel         the disc's arithmetic against the closed form\n"
 		"  --tables            the plugin's tables and control laws against the statements\n"
 		"  --names             nothing the host will silently truncate; the host reads SW Atrac / AC01\n"
-		"  --offline           all four, and their negative controls; says loudly what it skipped. For CI.\n"
+		"  --clock             the unit is decided under repeat draws, every draw of an instant reads the same\n"
+		"                      time, and the switch from the wall clock steps by the host's own delta\n"
+		"  --offline           all five, and their negative controls; says loudly what it skipped. For CI.\n"
 		"  --allow-no-gl       with the rendering checks: SKIP loudly, not FAIL, when no GL 4.1 context exists\n"
 		"\n"
+		"  --repeat N          draw every frame N times at the same host time, as Resolume does (any mode)\n"
 		"  --bench             time ProcessOpenGL at 720p, 1080p and 4K\n"
 		"  --dump-shaders DIR  write the exact GLSL the plugin compiles\n"
 		"  --pipe              raw RGBA frames on stdin, raw RGBA frames on stdout\n"
@@ -1198,8 +1245,9 @@ int main( int argc, char** argv )
 	std::vector< std::string > settings;
 	std::vector< std::string > checks;
 
-	const std::set< std::string > rendered = { "--tdac", "--budget", "--preecho", "--snr", "--masking", "--skip", "--resize", "--negative" };
-	const std::set< std::string > offline  = { "--prime", "--skipmodel", "--tables", "--names", "--negative-offline" };
+	const std::set< std::string > rendered = { "--tdac",  "--budget", "--preecho", "--snr",     "--masking",  "--skip", "--resize",
+		                                       "--alpha", "--views",  "--repeats", "--glstate", "--construct", "--negative" };
+	const std::set< std::string > offline  = { "--prime", "--skipmodel", "--tables", "--names", "--clock", "--negative-offline" };
 
 	for( int i = 1; i < argc; ++i )
 	{
@@ -1240,6 +1288,8 @@ int main( int argc, char** argv )
 			settings.push_back( argv[ ++i ] );
 		else if( argument == "--perturb" && hasNext )
 			perturb = std::atoi( argv[ ++i ] );
+		else if( argument == "--repeat" && hasNext )
+			g_repeats = std::atoi( argv[ ++i ] );
 		else if( argument == "--fail-render-at" && hasNext )
 			failRender = std::atoi( argv[ ++i ] );//test hook: verify.sh proves --pipe exits 1 on a failed render
 		else if( argument == "--list" )
@@ -1253,7 +1303,7 @@ int main( int argc, char** argv )
 		else if( argument == "--allow-no-gl" )
 			allowNoGL = true;
 		else if( argument == "--offline" )
-			for( const char* m : { "--tables", "--names", "--skipmodel", "--prime", "--negative-offline" } )
+			for( const char* m : { "--tables", "--names", "--skipmodel", "--prime", "--clock", "--negative-offline" } )
 				checks.push_back( m );
 		else if( rendered.count( argument ) || offline.count( argument ) )
 			checks.push_back( argument );
@@ -1265,9 +1315,9 @@ int main( int argc, char** argv )
 		}
 	}
 
-	if( width <= 0 || height <= 0 || frames <= 0 || fps <= 0.0 )
+	if( width <= 0 || height <= 0 || frames <= 0 || fps <= 0.0 || g_repeats <= 0 )
 	{
-		std::fprintf( stderr, "width, height, frames and fps must all be positive\n" );
+		std::fprintf( stderr, "width, height, frames, fps and repeat must all be positive\n" );
 		return 2;
 	}
 
@@ -1282,6 +1332,53 @@ int main( int argc, char** argv )
 		for( const NamedParameter& p : listParameters( plugin ) )
 			std::printf( "%3u  %-18s  %-9s  %.4f    [%g..%g]\n", p.index, p.name.c_str(), kindName( p ), p.value, p.low, p.high );
 		return 0;
+	}
+
+	//--construct times the first construction in the process, so it runs
+	//before any other check makes an instance, and it wants a log folder of
+	//its own: one that does not exist yet, with a quote in its name. Making
+	//it was the first constructor's job in the old plugin and is InitGL's
+	//now, and a shell-quoted mkdir fails on the quote.
+	if( std::find( checks.begin(), checks.end(), "--construct" ) != checks.end() )
+	{
+		checks.erase( std::remove( checks.begin(), checks.end(), "--construct" ), checks.end() );
+		std::string madeFolder;//the folder made here, removed again after
+		if( std::getenv( "ATRAC_LOG_DIR" ) == nullptr )
+		{
+			const char* const tmp = std::getenv( "TMPDIR" );
+			std::string pattern   = std::string( tmp != nullptr && *tmp ? tmp : "/tmp" ) + "/actest-log-XXXXXX";
+			std::vector< char > buffer( pattern.begin(), pattern.end() );
+			buffer.push_back( '\0' );
+			if( mkdtemp( buffer.data() ) != nullptr )
+			{
+				madeFolder = buffer.data();
+				setenv( "ATRAC_LOG_DIR", ( madeFolder + "/it's the log" ).c_str(), 1 );
+			}
+		}
+		CGLContextObj context = createContext();
+		if( context == nullptr )
+		{
+			std::printf( "   FAIL  could not create an OpenGL 4.1 core context for --construct\n" );
+			++g_failures;
+		}
+		else
+		{
+			runConstruct( width, height );
+			CGLSetCurrentContext( nullptr );
+			CGLDestroyContext( context );
+		}
+		if( !madeFolder.empty() )
+		{
+			std::remove( atrac::diag::logPath().c_str() );
+			rmdir( ( madeFolder + "/it's the log" ).c_str() );
+			rmdir( madeFolder.c_str() );
+		}
+		std::printf( "\n" );
+		if( checks.empty() )
+		{
+			std::printf( "%d checks, %d failed\n", g_checks, g_failures );
+			return g_failures == 0 ? 0 : 1;
+		}
 	}
 
 	if( !checks.empty() )
@@ -1300,6 +1397,8 @@ int main( int argc, char** argv )
 				runSkipModel( perturb );
 			else if( check == "--prime" )
 				runPrime( perturb );
+			else if( check == "--clock" )
+				runClock();
 			else if( check == "--negative-offline" )
 			{
 				runNegativeOffline();
@@ -1313,9 +1412,10 @@ int main( int argc, char** argv )
 			std::printf( "\n" );
 		}
 		if( offlineRan )
-			std::printf( "   OFFLINE: --tdac, --budget, --preecho, --snr, --masking, --skip, --resize and\n"
-			             "   their negative controls were NOT run. Nothing here drew a pixel through a GL\n"
-			             "   driver; the shaders were not exercised, only (in CI) compiled by glslc.\n\n" );
+			std::printf( "   OFFLINE: --tdac, --budget, --preecho, --snr, --masking, --skip, --resize, --alpha,\n"
+			             "   --views, --repeats, --glstate, --construct and their negative controls were NOT\n"
+			             "   run. Nothing here drew a pixel through a GL driver; the shaders were not\n"
+			             "   exercised, only (in CI) compiled by glslc.\n\n" );
 
 		if( needGL )
 		{
@@ -1346,6 +1446,14 @@ int main( int argc, char** argv )
 						runSkip( width, height, perturb );
 					else if( check == "--resize" )
 						runResize( width, height, perturb );
+					else if( check == "--alpha" )
+						runAlpha( width, height, perturb );
+					else if( check == "--views" )
+						runViews( width, height, perturb );
+					else if( check == "--repeats" )
+						runRepeats( width, height, perturb );
+					else if( check == "--glstate" )
+						runGlState( width, height );
 					else if( check == "--negative" )
 						runNegative( width, height );
 					else

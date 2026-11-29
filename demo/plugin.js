@@ -404,7 +404,17 @@ void finish( vec3 acc, ivec2 fc )
 	float cb = acc.g;
 	float cr = acc.b;
 	vec3 rgb = vec3( y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb );
-	fragColor = vec4( rgb, texelFetch( InputTexture, fc, 0 ).a );
+	float a  = texelFetch( InputTexture, fc, 0 ).a;
+	//An effect's picture is premultiplied, in and out, and what was coded is
+	//the premultiplied colour: the clip over black. Its ringing and a
+	//starved cell's grey reach into the transparent part of a keyed clip
+	//too, and the host composites rgb over alpha 0 as light ADDED to the
+	//layer below. So where the clip lets anything through, the colour is
+	//kept a premultiplied one, 0 to alpha. An opaque pixel is the decoder's
+	//output untouched.
+	if( a < 1.0 )
+		rgb = clamp( rgb, 0.0, a );
+	fragColor = vec4( rgb, a );
 }
 `;
 
@@ -647,7 +657,9 @@ const DISPLAY_HEAD = `#version 410 core
 uniform sampler2D InputTexture;
 uniform sampler2D Held;
 uniform sampler2D Cells;
-uniform int N;
+uniform int N;     //the held picture's coding: N, and Bx and By in the alloc snippet
+uniform int HeldW; //the size it was coded at
+uniform int HeldH;
 uniform int VpX;
 uniform int VpY;
 uniform int VpW;
@@ -679,35 +691,46 @@ void main()
 	vec2 uv  = ( vec2( px ) + 0.5 ) / vec2( VpW, VpH );
 	vec4 src = texelFetch( InputTexture, px, 0 );
 	vec4 dec = texture( Held, uv );
-	vec3 rgb = mix( src.rgb, dec.rgb, MixAmount );
+	//Both premultiplied, so all four channels mix: through a hold the alpha
+	//is the held frame's, not the live clip's moving under it.
+	vec4 shown = mix( src, dec, MixAmount );
+	vec3 rgb   = shown.rgb;
+	float a    = shown.a;
 
-	int bx  = px.x / N;
-	int by  = px.y / N;
-	int i   = px.x - bx * N;
-	int j   = px.y - by * N;
-	bool sh = texelFetch( Cells, ivec2( bx, by ), 0 ).r > 0.5;
+	//The views describe the held picture's coding, so they are laid out on
+	//its cells: through a hold, a resize or a Block Size change they show
+	//what that picture was coded with, not the live clip's cells over a
+	//frozen allocation.
+	ivec2 hp = ( HeldW == VpW && HeldH == VpH ) ? px : ivec2( uv * vec2( HeldW, HeldH ) );
+	int bx   = hp.x / N;
+	int by   = hp.y / N;
+	int i    = hp.x - bx * N;
+	int j    = hp.y - by * N;
+	bool sh  = texelFetch( Cells, ivec2( bx, by ), 0 ).r > 0.5;
 
+	//A view's colours are drawn ON the clip, premultiplied by its alpha:
+	//nothing lands in its transparent part.
 	if( ShowBits == 1 )
 	{
 		int M  = sh ? N / 4 : N;
 		int kx = i - ( i / M ) * M;
 		int ky = j - ( j / M ) * M;
 		int b  = sh ? DiagBfuShort[ kx + ky ] : DiagBfuLong[ kx + ky ];
-		rgb    = heat( allocOf( bx, by, 0, b ).x );
+		rgb    = heat( allocOf( bx, by, 0, b ).x ) * a;
 	}
 	if( ShowBlocks == 1 )
 	{
 		if( sh )
 		{
-			rgb = mix( rgb, vec3( 1.0, 0.55, 0.1 ), 0.3 );
+			rgb = mix( rgb, vec3( 1.0, 0.55, 0.1 ) * a, 0.3 );
 			int Q = N / 4;
 			if( i - ( i / Q ) * Q == 0 || j - ( j / Q ) * Q == 0 )
-				rgb = mix( rgb, vec3( 1.0, 0.8, 0.4 ), 0.5 );
+				rgb = mix( rgb, vec3( 1.0, 0.8, 0.4 ) * a, 0.5 );
 		}
 		if( i == 0 || j == 0 )
-			rgb = vec3( 0.2, 0.9, 1.0 );
+			rgb = vec3( 0.2, 0.9, 1.0 ) * a;
 	}
-	fragColor = vec4( rgb, src.a );
+	fragColor = vec4( rgb, a );
 }
 `;
 
@@ -982,16 +1005,22 @@ const K_MAX_FRAME_DELTA = 0.5;
 // The renderer: Atrac::ProcessOpenGL, in its order.
 //
 //   1. clock, audio, disc   CPU
+//   if decoding (not showing a hold):
 //   2. convert              W x H       Y - 1/2, Cb, Cr, alpha
 //   3. cells                Bx x By     long or short
-//   if decoding:
 //   4. mdctx                Bx N x H
 //   5. mdcty                Bx N x By N
 //   6. alloc                2 Bx x 3 By the model and the greedy, packed
 //   7. quant                Bx N x By N
 //   8. imdcty               into mdctx's buffer, spent by then
 //   9. imdctx               into held, W x H, RGB
-//  10. display              onto the canvas
+//  10. display              onto the canvas, its views laid out on the
+//                           cells the held picture was coded in
+//
+// The plugin also shows, rather than codes again, a repeat draw of an
+// instant it has already coded (Resolume draws each instant two or more
+// times). This page draws each instant once; a redraw while paused is a
+// change the visitor made, so it codes.
 //===========================================================================
 
 /// What the line under the canvas reports. Filled by the renderer.
@@ -1052,6 +1081,9 @@ function createRenderer(gl, quad) {
   let heldValid = false;
   let heldWidth = 0;
   let heldHeight = 0;
+  // The settings the held picture was coded with: the display lays its
+  // views out on its cells, which are this frame's unless it is a hold.
+  let heldFrame = null;
   let knockPending = false;
   let knockCount = 0;
 
@@ -1188,11 +1220,15 @@ function createRenderer(gl, quad) {
       //------------------------------------------------------------------
       // Buffers and tables.
       //------------------------------------------------------------------
+      // A frame that shows the held picture codes nothing, so it re-ensures
+      // nothing: the cells and the allocation the views draw are the held
+      // picture's, and a resize or a Block Size change during a hold must not
+      // clear them any more than the picture.
       const cw = f.Bx * f.N;
       const ch = f.By * f.N;
-      converted.ensure(width, height, gl.RGBA32F);
-      cells.ensure(f.Bx, f.By, gl.RGBA32F);
       if (decoding) {
+        converted.ensure(width, height, gl.RGBA32F);
+        cells.ensure(f.Bx, f.By, gl.RGBA32F);
         lapped.ensure(cw, height, gl.RGBA32F);
         coefficients.ensure(cw, ch, gl.RGBA32F);
         quantised.ensure(cw, ch, gl.RGBA32F);
@@ -1206,31 +1242,36 @@ function createRenderer(gl, quad) {
           heldHeight = height;
         }
       }
-      ensureTables(f.N);
       gl.disable(gl.BLEND);
 
-      //------------------------------------------------------------------
-      // 2. convert: Y Cb Cr.
-      //------------------------------------------------------------------
-      pass(converted, shaders.convert, [picture.texture], (s) => {
-        s.setSampler('InputTexture', 0);
-      });
-
-      //------------------------------------------------------------------
-      // 3. cells: long or short.
-      //------------------------------------------------------------------
-      pass(cells, shaders.cells, [converted.texture], (s) => {
-        s.setSampler('Picture', 0);
-        s.setInt('N', f.N);
-        s.setInt('W', f.width);
-        s.setInt('H', f.height);
-        s.setInt('Mode', f.mode);
-        s.set('Ratio', K_TRANSIENT_RATIO);
-        s.set('FloorEnergy', K_TRANSIENT_FLOOR_PER_PIXEL * (f.N / 2) * f.N);
-        s.setInt('ForceLong', 0);
-      });
-
+      // Everything from here to the display codes this frame, and only a
+      // frame that is not showing a held picture runs it. The tables follow
+      // the coding too: the display reads the BFU tables of the N the held
+      // picture was coded at.
       if (decoding) {
+        ensureTables(f.N);
+
+        //----------------------------------------------------------------
+        // 2. convert: Y Cb Cr.
+        //----------------------------------------------------------------
+        pass(converted, shaders.convert, [picture.texture], (s) => {
+          s.setSampler('InputTexture', 0);
+        });
+
+        //----------------------------------------------------------------
+        // 3. cells: long or short.
+        //----------------------------------------------------------------
+        pass(cells, shaders.cells, [converted.texture], (s) => {
+          s.setSampler('Picture', 0);
+          s.setInt('N', f.N);
+          s.setInt('W', f.width);
+          s.setInt('H', f.height);
+          s.setInt('Mode', f.mode);
+          s.set('Ratio', K_TRANSIENT_RATIO);
+          s.set('FloorEnergy', K_TRANSIENT_FLOOR_PER_PIXEL * (f.N / 2) * f.N);
+          s.setInt('ForceLong', 0);
+        });
+
         //----------------------------------------------------------------
         // 4. mdctx: converted -> lapped.
         //----------------------------------------------------------------
@@ -1303,6 +1344,7 @@ function createRenderer(gl, quad) {
           setLapped(s, f);
         });
         heldValid = true;
+        heldFrame = { ...f };
       }
 
       //------------------------------------------------------------------
@@ -1319,9 +1361,13 @@ function createRenderer(gl, quad) {
       shaders.display.setSampler('Held', 1);
       shaders.display.setSampler('Cells', 2);
       shaders.display.setSampler('Alloc', 3);
-      shaders.display.setInt('N', f.N);
-      shaders.display.setInt('Bx', f.Bx);
-      shaders.display.setInt('By', f.By);
+      // The views are laid out on the cells the held picture was coded in,
+      // which are this frame's unless it is showing a hold.
+      shaders.display.setInt('N', heldFrame.N);
+      shaders.display.setInt('Bx', heldFrame.Bx);
+      shaders.display.setInt('By', heldFrame.By);
+      shaders.display.setInt('HeldW', heldFrame.width);
+      shaders.display.setInt('HeldH', heldFrame.height);
       shaders.display.setInt('VpX', 0);
       shaders.display.setInt('VpY', 0);
       shaders.display.setInt('VpW', vpW);
@@ -1442,7 +1488,7 @@ const demo = mountDemo({
     'The GPU half is not a port. The ten programs — convert, cells, the two forward and two inverse lapped passes, alloc, quant and display — are assembled from the plugin’s own GLSL snippets exactly as Shaders.cpp assembles them, and demo/tools/check_shaders.py fails the repository’s verify script if a character of any of the twenty drifts.',
     'No audio reaches a browser page. The plugin’s Audio FFT buffer (64 bins from Resolume) is absent rather than present and dead; the ported onset detector is handed no spectrum every frame, which it reads exactly as the plugin reads an unrouted input: silence. Sensitivity is the plugin’s control and is present, but here it does nothing. Knock is the only knock.',
     'Knock is FF_TYPE_EVENT in the plugin. The kit has no event control, so it is a toggle the page releases after one frame — one press, one rising edge, which is what the plugin counts.',
-    'The disc runs on the page’s clock with its unit declared as seconds, as the repository’s harness declares it. The plugin votes on Resolume’s clock unit over its first frames; that vote never runs here. Restart is treated as the plugin treats a scrub: the clock steps on one frame.',
+    'The disc runs on the page’s clock with its unit declared as seconds, as the repository’s harness declares it. The plugin votes on Resolume’s clock unit over its first frames; that vote never runs here. Nor does its repeat guard: Resolume draws each instant two or more times and the plugin codes it once, while this page draws each instant once. Restart is treated as the plugin treats a scrub: the clock steps on one frame.',
     'The held picture is an RGBA32F buffer sampled linearly, as in the plugin, where the browser offers OES_texture_float_linear; where it does not, it is sampled nearest, which only shows while a hold is being scaled to a new raster. Every other buffer is nearest in both.',
     'The plugin’s numerical proof — the transform’s reconstruction bound, the budget accounting, pre-echo extent, SNR against rate, the masking pair, the disc’s closed form — is an offline harness in the repository. Nothing on this page measures anything; the line under the canvas reports what the ported disc computed.',
     'Render cost is real here too: four lapped passes of 2N taps per pixel. The plugin costs 16 ms a frame at 4K on an M4 Max; a browser tab at a large raster will be slower still. Choose a smaller resolution or Block Size 8 if it stutters.',

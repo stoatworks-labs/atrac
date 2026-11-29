@@ -94,6 +94,12 @@ public:
 	{
 		return lastKnock;
 	}
+	/// How many frames ran the coder (rather than showing a picture already
+	/// decoded: a hold, or a repeat draw of an instant already coded).
+	unsigned long long DecodesForTest() const
+	{
+		return decodes;
+	}
 	unsigned long long OnsetsForTest() const
 	{
 		return onsets.Count();
@@ -153,6 +159,7 @@ private:
 	bool stepDisc( double hostSeconds );
 	void readAudio( float bins[ atrac::disc::kBins ], int& count );
 
+	static bool sameCoding( const Frame& a, const Frame& b );
 	bool ensureBuffers( const Frame& f, bool decoding );
 	void ensureTables( int N );
 	void uploadTexture( GLuint texture, int width, int height, const std::vector< float >& data, GLint format, GLenum layout );
@@ -208,6 +215,13 @@ private:
 	bool decodedOnce  = false;
 	int heldWidth     = 0;
 	int heldHeight    = 0;
+	/// What the held picture was coded with, and when: the views draw its
+	/// cells and allocation through a hold, and a repeat draw of the same
+	/// instant with the same coding shows it rather than coding it again.
+	Frame heldFrame;
+	double heldNow  = -1.0;
+	int heldPerturb = 0;
+	unsigned long long decodes = 0;
 
 	atrac::Clock clock;
 	double hostTime = -1.0;

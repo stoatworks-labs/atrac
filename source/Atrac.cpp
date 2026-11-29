@@ -1,7 +1,10 @@
 #include "Atrac.h"
 
+#include "ArenaPresets.h"
+
 #include "Controls.h"
 #include "Diag.h"
+#include "GLState.h"
 #include "Shaders.h"
 
 //FFGLSDK.h includes every other scoped binding and omits this one (SDK
@@ -49,6 +52,18 @@ constexpr double kMaxFrameDelta = 0.5;
 } // namespace
 
 //---------------------------------------------------------------------------
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+void presetLog( const std::string& message )
+{
+	atrac::diag::init();
+	atrac::diag::info( message );
+}
+} // namespace
+
 Atrac::Atrac()
 {
 	SetMinInputs( 1 );
@@ -130,12 +145,21 @@ Atrac::Atrac()
 		SetParamGroup( i, "About" );
 
 	FFGLLog::LogToHost( "Created Atrac effect" );
-	diag::init();
+	//No diag::init() here: InitGL opens the log. A constructor must take
+	//microseconds -- Arena 7.29 deinitialises one instance on another thread
+	//while it constructs the next -- and the first one used to fork a shell
+	//for `mkdir -p` and write a line (`actest --construct`).
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process; nothing outside Resolume.
+	stoatworks::arena_presets::installBundled( &presetLog );
 }
 
 //---------------------------------------------------------------------------
 FFResult Atrac::InitGL( const FFGLViewportStruct* vp )
 {
+	const HostGLState hostState;
+	diag::init();//once per process; makes the log folder, with mkdir(2)
 	diag::info( std::string( "GL vendor=" ) + glStringOrUnknown( GL_VENDOR ) + " renderer=" + glStringOrUnknown( GL_RENDERER )
 	            + " version=" + glStringOrUnknown( GL_VERSION ) );
 
@@ -188,6 +212,7 @@ FFResult Atrac::InitGL( const FFGLViewportStruct* vp )
 	heldValid   = false;
 	decodedOnce = false;
 	heldWidth = heldHeight = 0;
+	heldNow   = -1.0;
 	lastKnock = false;
 	clock.Reset();
 
@@ -260,15 +285,26 @@ bool Atrac::StepDiscForTest( double seconds )
 }
 
 //---------------------------------------------------------------------------
+bool Atrac::sameCoding( const Frame& a, const Frame& b )
+{
+	return a.width == b.width && a.height == b.height && a.N == b.N && a.Bx == b.Bx && a.By == b.By && a.mode == b.mode
+	       && a.budgetLuma == b.budgetLuma && a.budgetChroma == b.budgetChroma && a.masking == b.masking;
+}
+
 bool Atrac::ensureBuffers( const Frame& f, bool decoding )
 {
 	const int cw = f.Bx * f.N;
 	const int ch = f.By * f.N;
-	bool ok      = converted.Ensure( f.width, f.height, GL_RGBA32F, PassBuffer::Sampling::Nearest )
-	          && cells.Ensure( f.Bx, f.By, GL_RGBA32F, PassBuffer::Sampling::Nearest );
+	bool ok      = true;
+	//A frame that shows the held picture codes nothing, so it re-ensures
+	//nothing: the cells and the allocation the views draw are the held
+	//picture's, and a resize or a Block Size change during a hold must not
+	//clear them any more than the picture.
 	if( decoding )
 	{
-		ok = ok && lapped.Ensure( cw, f.height, GL_RGBA32F, PassBuffer::Sampling::Nearest )
+		ok = converted.Ensure( f.width, f.height, GL_RGBA32F, PassBuffer::Sampling::Nearest )
+		     && cells.Ensure( f.Bx, f.By, GL_RGBA32F, PassBuffer::Sampling::Nearest )
+		     && lapped.Ensure( cw, f.height, GL_RGBA32F, PassBuffer::Sampling::Nearest )
 		     && coefficients.Ensure( cw, ch, GL_RGBA32F, PassBuffer::Sampling::Nearest )
 		     && quantised.Ensure( cw, ch, GL_RGBA32F, PassBuffer::Sampling::Nearest )
 		     && alloc.Ensure( 2 * f.Bx, 3 * f.By, GL_RGBA32F, PassBuffer::Sampling::Nearest );
@@ -406,10 +442,13 @@ FFResult Atrac::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	if( picture.Width == 0 || picture.Height == 0 )
 		return FF_FAIL;
 
+	//Everything of the host's that the passes touch comes back as it was, on
+	//every way out; and none of what the host left on reaches the passes.
+	const HostGLState hostState;
+
 	//The host's viewport, before anything of ours changes it:
 	//ScopedFBOBinding restores the framebuffer binding and only that.
-	GLint hostViewport[ 4 ] = { 0, 0, 0, 0 };
-	glGetIntegerv( GL_VIEWPORT, hostViewport );
+	GLint hostViewport[ 4 ] = { hostState.viewport[ 0 ], hostState.viewport[ 1 ], hostState.viewport[ 2 ], hostState.viewport[ 3 ] };
 
 	clock.Update( hostTime );
 	const double now = clock.Now();
@@ -441,7 +480,15 @@ FFResult Atrac::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// knock on frame one holds a picture rather than black.
 	//---------------------------------------------------------------------
 	stepDisc( now );
-	const bool decoding = !buffer.Muted() || !heldValid;
+
+	//A repeat draw of an instant already coded, with the same coding (the
+	//preview after the output, a thumbnail): the held picture IS this
+	//instant's decode, so it is shown rather than coded again -- Resolume
+	//draws each instant two or more times, and the coder is the cost. A
+	//repeat changes nothing on the disc either (no time passed), so the two
+	//can never disagree about the mute.
+	const bool alreadyCoded = clock.Repeated() && heldValid && heldNow == now && heldPerturb == perturb && sameCoding( heldFrame, f );
+	const bool decoding     = ( !buffer.Muted() || !heldValid ) && !alreadyCoded;
 
 	//---------------------------------------------------------------------
 	// Buffers and tables. Every allocation happens here, before anything
@@ -453,43 +500,50 @@ FFResult Atrac::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		diag::error( "could not allocate the buffers at " + std::to_string( f.width ) + "x" + std::to_string( f.height ) );
 		return FF_FAIL;
 	}
-	ensureTables( f.N );
 
 	//---------------------------------------------------------------------
-	// 1. convert: Y Cb Cr.
+	// Everything from here to the display codes this frame, and only a
+	// frame that is not showing a held picture runs it. The tables follow
+	// the coding too: the display reads the BFU tables of the N the held
+	// picture was coded at.
 	//---------------------------------------------------------------------
-	{
-		ScopedFBOBinding fbo( converted.GetGLID(), ScopedFBOBinding::RB_REVERT );
-		converted.ResizeViewPort();
-		ScopedShaderBinding shader( convertShader.GetGLID() );
-		ScopedSamplerActivation s0( 0 );
-		Scoped2DTextureBinding t0( picture.Handle );
-		convertShader.Set( "InputTexture", 0 );
-		quad.Draw();
-	}
-
-	//---------------------------------------------------------------------
-	// 2. cells: long or short.
-	//---------------------------------------------------------------------
-	{
-		ScopedFBOBinding fbo( cells.GetGLID(), ScopedFBOBinding::RB_REVERT );
-		cells.ResizeViewPort();
-		ScopedShaderBinding shader( cellsShader.GetGLID() );
-		ScopedSamplerActivation s0( 0 );
-		Scoped2DTextureBinding t0( converted.TextureID() );
-		cellsShader.Set( "Picture", 0 );
-		cellsShader.Set( "N", f.N );
-		cellsShader.Set( "W", f.width );
-		cellsShader.Set( "H", f.height );
-		cellsShader.Set( "Mode", f.mode );
-		cellsShader.Set( "Ratio", static_cast< float >( codec::kTransientRatio ) );
-		cellsShader.Set( "FloorEnergy", static_cast< float >( codec::kTransientFloorPerPixel * ( f.N / 2 ) * f.N ) );
-		cellsShader.Set( "ForceLong", ( perturb & codec::kPerturbShortIsLong ) ? 1 : 0 );
-		quad.Draw();
-	}
-
 	if( decoding )
 	{
+		ensureTables( f.N );
+
+		//-----------------------------------------------------------------
+		// 1. convert: Y Cb Cr.
+		//-----------------------------------------------------------------
+		{
+			ScopedFBOBinding fbo( converted.GetGLID(), ScopedFBOBinding::RB_REVERT );
+			converted.ResizeViewPort();
+			ScopedShaderBinding shader( convertShader.GetGLID() );
+			ScopedSamplerActivation s0( 0 );
+			Scoped2DTextureBinding t0( picture.Handle );
+			convertShader.Set( "InputTexture", 0 );
+			quad.Draw();
+		}
+
+		//-----------------------------------------------------------------
+		// 2. cells: long or short.
+		//-----------------------------------------------------------------
+		{
+			ScopedFBOBinding fbo( cells.GetGLID(), ScopedFBOBinding::RB_REVERT );
+			cells.ResizeViewPort();
+			ScopedShaderBinding shader( cellsShader.GetGLID() );
+			ScopedSamplerActivation s0( 0 );
+			Scoped2DTextureBinding t0( converted.TextureID() );
+			cellsShader.Set( "Picture", 0 );
+			cellsShader.Set( "N", f.N );
+			cellsShader.Set( "W", f.width );
+			cellsShader.Set( "H", f.height );
+			cellsShader.Set( "Mode", f.mode );
+			cellsShader.Set( "Ratio", static_cast< float >( codec::kTransientRatio ) );
+			cellsShader.Set( "FloorEnergy", static_cast< float >( codec::kTransientFloorPerPixel * ( f.N / 2 ) * f.N ) );
+			cellsShader.Set( "ForceLong", ( perturb & codec::kPerturbShortIsLong ) ? 1 : 0 );
+			quad.Draw();
+		}
+
 		//-----------------------------------------------------------------
 		// 3. mdctx: converted -> lapped.
 		//-----------------------------------------------------------------
@@ -623,6 +677,10 @@ FFResult Atrac::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		}
 		heldValid   = true;
 		decodedOnce = true;
+		heldFrame   = f;
+		heldNow     = now;
+		heldPerturb = perturb;
+		++decodes;
 	}
 
 	//---------------------------------------------------------------------
@@ -646,9 +704,13 @@ FFResult Atrac::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		displayShader.Set( "Held", 1 );
 		displayShader.Set( "Cells", 2 );
 		displayShader.Set( "Alloc", 3 );
-		displayShader.Set( "N", f.N );
-		displayShader.Set( "Bx", f.Bx );
-		displayShader.Set( "By", f.By );
+		//The views are laid out on the cells the held picture was coded in,
+		//which are this frame's unless it is showing a hold.
+		displayShader.Set( "N", heldFrame.N );
+		displayShader.Set( "Bx", heldFrame.Bx );
+		displayShader.Set( "By", heldFrame.By );
+		displayShader.Set( "HeldW", heldFrame.width );
+		displayShader.Set( "HeldH", heldFrame.height );
 		displayShader.Set( "VpX", hostViewport[ 0 ] );
 		displayShader.Set( "VpY", hostViewport[ 1 ] );
 		displayShader.Set( "VpW", hostViewport[ 2 ] );
@@ -689,6 +751,7 @@ GLuint Atrac::CellsTextureForTest( int& w, int& h ) const
 //---------------------------------------------------------------------------
 FFResult Atrac::DeInitGL()
 {
+	const HostGLState hostState;
 	convertShader.FreeGLResources();
 	cellsShader.FreeGLResources();
 	mdctXShader.FreeGLResources();
@@ -713,6 +776,7 @@ FFResult Atrac::DeInitGL()
 	tablesFor    = 0;
 	heldValid    = false;
 	heldWidth = heldHeight = 0;
+	heldNow   = -1.0;
 	return FF_SUCCESS;
 }
 
