@@ -171,7 +171,7 @@ BFU rule or the laws (`Codec.*`), the allocation shader, or the disc (`Disc.*`).
   Everything numeric is measured offline on macOS, plus an `oxbow` load. Footage only
   through `--pipe` (Resolume's demo clips, for the video).
 - v0.1.0 ran in Arena 7.27.1 on win-lab's software renderer. v0.1.1 on Windows:
-  WINDOWS_PENDING.
+  Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none (2 skipped).
 - No OpenFX port, no Preset control (the presets are Arena's menu only).
 - Open: the repeat guard assumes the same time and settings mean the same input
   (AGENTS.md, Open questions).

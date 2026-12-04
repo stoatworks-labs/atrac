@@ -16,7 +16,7 @@ universal macOS `.bundle` and a Windows `.dll`. MIT, intended home
 Released at **v0.1.0** on 2026-09-24. **v0.1.1** adds six Arena-native presets
 ("Arena-native presets", below) and the fixes under "Resolume's habits, found for
 v0.1.1" in the traps. On macOS Resolume has only checked its presets; v0.1.1 on
-Windows: WINDOWS_PENDING.
+Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none (2 skipped).
 
 Built 2026-09-24 in one session from the fleet's templates and `specs/SPEC-atrac.md`
 (with `BRIEF.md` and `BRIEF-ADDENDUM.md`): clamp for the harness, the verify script,
@@ -581,7 +581,7 @@ included, with what v0.1.1 added: the `construct` step, `--alpha --views --repea
   decided (see "Resolume's habits"). The fixed vote is proven by `--clock` against
   Resolume's layout of draws, not read back from a log written in Arena.
 - **Windows**: v0.1.0 was built by CI and run in Arena 7.27.1 on win-lab's software
-  renderer (the README's Status). v0.1.1 on Windows: WINDOWS_PENDING.
+  renderer (the README's Status). v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none (2 skipped).
 - **Not verified at 4K**, only benchmarked there; the tdac bound is loose there (about 0.2 in l2).
 - **No OpenFX port, and no Preset control**: the six presets are Arena's menu only.
   There is a user guide (`docs/USER-GUIDE.md`,

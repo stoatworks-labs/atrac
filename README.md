@@ -10,7 +10,7 @@
 > API, and each was drawn there as a still on a test picture, never watched moving.
 > Everything else on a Mac is the harness and [oxbow](https://github.com/stoatworks-labs/oxbow),
 > which is a proper FFGL host but isn't Resolume. On Windows, v0.1.0 has run in Resolume
-> Arena 7.27.1, on software rendering. v0.1.1 on Windows: WINDOWS_PENDING. The full rundown
+> Arena 7.27.1, on software rendering. v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none (2 skipped). The full rundown
 > is under [Status](#status).
 
 MiniDisc's perceptual coder, run on the picture instead of the sound, as an FFGL effect
@@ -260,7 +260,7 @@ during a knock and the gate never presses the button, and the two audio controls
 were skipped because that machine has no sound device. The first build failed
 there: `packed` is a reserved word in GLSL 4.10, so the alloc shader wouldn't
 compile on Mesa, and nothing on this Mac had caught it. v0.1.1 on Windows:
-WINDOWS_PENDING.
+Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none (2 skipped).
 
 There's no OpenFX port, and the only presets are the six in Resolume's own menu
 (above). There's a

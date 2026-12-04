@@ -38,7 +38,7 @@ block's edges ring, and the flat bars carry a faint block ripple.*
 > control matching what the plugin declares. That was on software rendering, so it says nothing
 > about a GPU. Buffer, Read Speed and Knock Length couldn't be shown moving there, because they
 > only act during a knock and the gate never presses the button; the harness measures all three.
-> v0.1.1 on Windows: WINDOWS_PENDING.
+> v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none (2 skipped).
 > Try it on a spare layer before you put it in a show.
 >
 > ATRAC and MiniDisc are trademarks of Sony Group Corporation. This project is modelled on the
@@ -421,7 +421,7 @@ apostrophe in your home folder's name no longer stops the log being written.
   draws, the clock, keyed clips, the views through a hold, the graphics state) are proven by the
   harness, not in Resolume. How the fourteen controls read in the inspector there is untested.
 - **On Windows only v0.1.0 has run**, in Arena 7.27.1 on software rendering. v0.1.1 on Windows:
-  WINDOWS_PENDING.
+  Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none (2 skipped).
 - **What Resolume puts in its 64 FFT bins is unmeasured**: magnitudes or powers, and how they're
   laid out. The detector sums over every bin, so the layout doesn't matter to it; the square
   root of each is an assumption inherited from the rest of the fleet.
