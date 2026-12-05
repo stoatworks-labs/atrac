@@ -29,15 +29,15 @@ grain to the budget, and the dark block's edges ring.</sub>
 
 ## Download
 
-**[v0.1.0](https://github.com/stoatworks-labs/atrac/releases/tag/v0.1.0)** — prebuilt for macOS and Windows. Pick your platform:
+**[v0.1.1](https://github.com/stoatworks-labs/atrac/releases/tag/v0.1.1)** — prebuilt for macOS and Windows. Pick your platform:
 
 <details>
 <summary><b>macOS</b> — Universal (Apple Silicon + Intel)</summary>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| Universal (Apple Silicon + Intel) · .dmg disk image | [`atrac-0.1.0-macos-universal.dmg`](https://github.com/stoatworks-labs/atrac/releases/download/v0.1.0/atrac-0.1.0-macos-universal.dmg) | 234 KB |
-| Universal (Apple Silicon + Intel) · .zip archive | [`atrac-macos-universal.zip`](https://github.com/stoatworks-labs/atrac/releases/latest/download/atrac-macos-universal.zip) | 193 KB |
+| Universal (Apple Silicon + Intel) · .dmg disk image | [`atrac-0.1.1-macos-universal.dmg`](https://github.com/stoatworks-labs/atrac/releases/download/v0.1.1/atrac-0.1.1-macos-universal.dmg) | 280 KB |
+| Universal (Apple Silicon + Intel) · .zip archive | [`atrac-macos-universal.zip`](https://github.com/stoatworks-labs/atrac/releases/latest/download/atrac-macos-universal.zip) | 231 KB |
 
 </details>
 
@@ -46,8 +46,8 @@ grain to the budget, and the dark block's edges ring.</sub>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| x64 · .exe installer | [`atrac-0.1.0-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/atrac/releases/download/v0.1.0/atrac-0.1.0-windows-x86_64-setup.exe) | 227 KB |
-| x64 · .zip archive | [`atrac-windows-x86_64.zip`](https://github.com/stoatworks-labs/atrac/releases/latest/download/atrac-windows-x86_64.zip) | 121 KB |
+| x64 · .exe installer | [`atrac-0.1.1-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/atrac/releases/download/v0.1.1/atrac-0.1.1-windows-x86_64-setup.exe) | 273 KB |
+| x64 · .zip archive | [`atrac-windows-x86_64.zip`](https://github.com/stoatworks-labs/atrac/releases/latest/download/atrac-windows-x86_64.zip) | 147 KB |
 
 </details>
 
